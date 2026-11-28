@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>想吃清單</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@700;900&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+/* Layout: 頂部輸入列 → 待確認卡片 → 地圖區（左列表、右地圖），手機改上下堆疊 */
+:root {
+  --bg: #f3f5f2;
+  --surface: #ffffff;
+  --fg: #1d2420;
+  --muted: #627069;
+  --line: #d9dfdb;
+  --accent: #2f5d4a;      /* 黑板綠 */
+  --accent-fg: #ffffff;
+  --cafe: #8a5a2b;        /* 咖啡廳 */
+  --food: #c2492f;        /* 餐廳 */
+  --danger: #b3261e;
+  --soft: #e6ece8;
+  --f-display: "Noto Serif TC", "Songti TC", serif;
+  --f-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141917; --surface: #1d2421; --fg: #e8eeea; --muted: #9aa8a1;
+    --line: #2f3a35; --accent: #7fc0a2; --accent-fg: #0f1a15;
+    --cafe: #d29a62; --food: #ef8065; --danger: #ff8a80; --soft: #24302b;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--f-body); font-size: 15px; line-height: 1.6;
+}
+.wrap {
+  max-width: 1200px; margin: 0 auto;
+  padding-block: 24px 40px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 20px;
+}
+header { display: grid; gap: 12px; }
+h1 { font-family: var(--f-display); font-weight: 900; font-size: 2rem; margin: 0; letter-spacing: .02em; text-wrap: balance; }
+h1 small { font-family: var(--f-body); font-weight: 400; font-size: .9rem; color: var(--muted); margin-left: .6em; letter-spacing: 0; }
+h2 { font-size: 1rem; margin: 0; }
+.addbar { display: flex; gap: 8px; }
+.addbar input { flex: 1; min-width: 0; }
+input, textarea, select {
+  font: inherit; color: var(--fg); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; width: 100%;
+}
+textarea { resize: vertical; min-height: 70px; }
+input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button {
+  font: inherit; cursor: pointer; border-radius: 8px; padding: 9px 16px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--fg); white-space: nowrap;
+}
+button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 700; }
+button.danger { color: var(--danger); }
+button.danger.armed { background: var(--danger); color: var(--surface); border-color: var(--danger); }
+button:disabled { opacity: .5; cursor: wait; }
+.small { padding: 5px 10px; font-size: .85rem; }
+.hint { color: var(--muted); font-size: .85rem; margin: 0; }
+.err { color: var(--danger); font-size: .85rem; margin: 0; }
+
+/* 待確認卡片 */
+#drafts { display: grid; gap: 14px; }
+#drafts:empty { display: none; }
+.draft {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  padding: 16px; display: grid; grid-template-columns: 140px 1fr; gap: 16px;
+}
+.thumb {
+  width: 100%; aspect-ratio: 1; border-radius: 8px; object-fit: cover; background: var(--soft);
+  display: grid; place-items: center; color: var(--muted); font-size: .8rem; text-align: center; overflow: hidden;
+}
+.thumb a { word-break: break-all; padding: 8px; color: var(--accent); }
+.fields { display: grid; gap: 10px; min-width: 0; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row > input { flex: 1; min-width: 160px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 6px 14px; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+.results { display: grid; gap: 4px; }
+.results button { text-align: left; white-space: normal; font-size: .85rem; padding: 6px 10px; }
+.loc-ok { color: var(--accent); font-size: .85rem; }
+.picking { outline: 3px dashed var(--accent); outline-offset: 2px; }
+
+/* 地圖區 */
+.board {
+  display: grid; grid-template-columns: 340px 1fr; gap: 0;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+  height: min(72vh, 720px);
+}
+aside { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.aside-head { padding: 12px 14px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { padding: 3px 12px; border-radius: 99px; font-size: .85rem; }
+.chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+#list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+#list li { border-bottom: 1px solid var(--line); padding: 12px 14px; display: grid; grid-template-columns: 52px 1fr; gap: 10px; cursor: pointer; }
+#list li:hover, #list li.active { background: var(--soft); }
+#list .mini { width: 52px; height: 52px; border-radius: 6px; object-fit: cover; background: var(--soft); display: grid; place-items: center; font-size: .7rem; color: var(--muted); }
+#list .name { font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+#list .desc { color: var(--muted); font-size: .82rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+#list .meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; font-size: .78rem; }
+.tag { padding: 0 8px; border-radius: 99px; color: #fff; font-size: .75rem; }
+.tag.cafe { background: var(--cafe); } .tag.food { background: var(--food); }
+.noloc { color: var(--muted); }
+.empty { padding: 28px 16px; color: var(--muted); text-align: center; }
+#map { min-height: 0; height: 100%; }
+.pin { width: 26px; height: 26px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); display: grid; place-items: center; }
+.pin span { transform: rotate(45deg); font-size: 12px; color: #fff; font-weight: 700; }
+.leaflet-popup-content { font-family: var(--f-body); margin: 10px 12px; }
+.leaflet-popup-content a { word-break: break-all; }
+.pop-name { font-weight: 700; font-size: 1rem; }
+
+footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+footer .hint { margin-right: auto; }
+
+@media (max-width: 760px) {
+  .board { grid-template-columns: 1fr; height: auto; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 45vh; }
+  #map { height: 60vh; }
+  .draft { grid-template-columns: 1fr; }
+  .thumb { max-width: 200px; }
+  h1 { font-size: 1.6rem; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>想吃清單<small>咖啡廳・餐廳口袋名單</small></h1>
+    <form class="addbar" id="addForm" autocomplete="off">
+      <input id="urlInput" type="url" placeholder="貼上 Threads 文章或 IG 短片網址" required>
+      <button class="primary" id="addBtn" type="submit">新增</button>
+    </form>
+    <p class="err" id="addErr" hidden></p>
+  </header>
+
+  <section id="drafts" aria-label="待確認"></section>
+
+  <section class="board">
+    <aside>
+      <div class="aside-head">
+        <input id="search" type="search" placeholder="搜尋名稱或介紹">
+        <div class="filters" id="filters">
+          <button class="chip" data-f="all" aria-pressed="true">全部</button>
+          <button class="chip" data-f="cafe" aria-pressed="false">咖啡廳</button>
+          <button class="chip" data-f="food" aria-pressed="false">餐廳</button>
+        </div>
+      </div>
+      <ul id="list"></ul>
+    </aside>
+    <div id="map"></div>
+  </section>
+
+  <footer>
+    <p class="hint">資料存在這台裝置的瀏覽器裡。換手機或電腦時，用「匯出」再「匯入」。</p>
+    <button class="small" id="exportBtn" type="button">匯出備份</button>
+    <button class="small" id="importBtn" type="button">匯入備份</button>
+    <input id="importFile" type="file" accept="application/json" hidden>
+  </footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(() => {
+  const KEY = 'want-to-eat-v1';
+  const $ = (s, el = document) => el.querySelector(s);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const safeUrl = u => /^https:\/\//i.test(u || '') ? u : '';
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+  let items = load();
+  let filter = 'all', query = '', activeId = null;
+  let pickTarget = null; // 正在從地圖選點的 draft 物件
+
+  function load() {
+    try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; }
+  }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch {}
+  }
+
+  /* ---------- 地圖 ---------- */
+  const map = L.map('map', { zoomControl: true }).setView([25.04, 121.53], 12);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap'
+  }).addTo(map);
+  const layer = L.layerGroup().addTo(map);
+  const markers = new Map();
+  const pickMarker = L.marker([0, 0], { opacity: .8 });
+
+  function pinIcon(type) {
+    const color = getComputedStyle(document.documentElement).getPropertyValue(type === 'food' ? '--food' : '--cafe').trim();
+    return L.divIcon({
+      className: '', iconSize: [26, 26], iconAnchor: [13, 26], popupAnchor: [0, -24],
+      html: `<div class="pin" style="background:${color}"><span>${type === 'food' ? '食' : '啡'}</span></div>`
+    });
+  }
+
+  map.on('click', e => {
+    if (!pickTarget) return;
+    setLocation(pickTarget, e.latlng.lat, e.latlng.lng, '地圖上選的位置');
+    stopPicking();
+  });
+
+  /* ---------- 抓網址資訊 ---------- */
+  function kindOf(url) {
+    if (/threads\.(net|com)/i.test(url)) return 'threads';
+    if (/instagram\.com/i.test(url)) return 'ig';
+    return 'other';
+  }
+
+  async function fetchMeta(url) {
+    const r = await fetch('https://api.microlink.io/?url=' + encodeURIComponent(url));
+    if (!r.ok) throw new Error('fetch');
+    const j = await r.json();
+    if (j.status !== 'success') throw new Error('meta');
+    const d = j.data || {};
+    return { title: d.title || '', description: d.description || '', image: d.image?.url || '' };
+  }
+
+  // 圖片網址常會過期，盡量轉成內嵌圖片保存
+  async function toDataUrl(src) {
+    try {
+      const r = await fetch(src);
+      if (!r.ok) return src;
+      const b = await r.blob();
+      if (b.size > 400000) return src;
+      return await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
+    } catch { return src; }
+  }
+
+  // 從 Threads 標題裡挑出比較像店名的部分
+  function cleanTitle(t) {
+    return t.replace(/\s*[•·|]\s*Threads.*$/i, '').replace(/\s+on Threads$/i, '').trim();
+  }
+
+  /* ---------- 新增流程 ---------- */
+  $('#addForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const url = $('#urlInput').value.trim();
+    const errEl = $('#addErr');
+    errEl.hidden = true;
+    if (!/^https?:\/\//i.test(url)) { errEl.textContent = '請貼上完整網址（以 https:// 開頭）。'; errEl.hidden = false; return; }
+    const kind = kindOf(url);
+    const draft = { id: uid(), url, kind, name: '', desc: '', image: '', type: 'cafe', lat: null, lng: null, place: '', isNew: true };
+    $('#urlInput').value = '';
+    renderDraft(draft, true);
+    if (kind !== 'ig') {
+      try {
+        const m = await fetchMeta(url);
+        draft.name = cleanTitle(m.title);
+        draft.desc = m.description;
+        if (m.image) draft.image = await toDataUrl(m.image);
+      } catch {
+        draft.fetchFailed = true;
+      }
+    }
+    renderDraft(draft, false);
+  });
+
+  function renderDraft(d, loading) {
+    let card = document.getElementById('d-' + d.id);
+    if (!card) {
+      card = document.createElement('article');
+      card.className = 'draft'; card.id = 'd-' + d.id;
+      $('#drafts').prepend(card);
+    }
+    const thumb = d.kind === 'ig' || !d.image
+      ? `<div class="thumb">${d.kind === 'ig' ? `<a href="${esc(safeUrl(d.url))}" target="_blank" rel="noopener">IG 短片<br>開啟連結</a>` : (loading ? '讀取中…' : '沒有縮圖')}</div>`
+      : `<img class="thumb" src="${esc(d.image)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'thumb',textContent:'縮圖已失效'}))">`;
+    card.innerHTML = `
+      ${thumb}
+      <div class="fields">
+        ${loading ? '<p class="hint">正在讀取文章資訊…</p>' : ''}
+        ${d.fetchFailed ? '<p class="err">抓不到這篇的資訊，請自己填名稱和介紹。</p>' : ''}
+        <p class="hint" style="overflow-wrap:anywhere"><a href="${esc(safeUrl(d.url))}" target="_blank" rel="noopener">${esc(d.url)}</a></p>
+        <input data-k="name" placeholder="店名" value="${esc(d.name)}" ${loading ? 'disabled' : ''}>
+        <textarea data-k="desc" placeholder="介紹" ${loading ? 'disabled' : ''}>${esc(d.desc)}</textarea>
+        <div class="row">
+          <div class="seg" role="group" aria-label="類型">
+            <button type="button" data-type="cafe" aria-pressed="${d.type === 'cafe'}">咖啡廳</button>
+            <button type="button" data-type="food" aria-pressed="${d.type === 'food'}">餐廳</button>
+          </div>
+        </div>
+        <div class="row">
+          <input data-k="q" placeholder="輸入地址或店名搜尋位置，也可貼 Google 地圖連結或「緯度, 經度」">
+          <button type="button" data-act="geo">搜尋</button>
+          <button type="button" data-act="pick">在地圖上點選</button>
+        </div>
+        <div class="results"></div>
+        <p class="loc-ok">${d.lat != null ? '📍 ' + esc(d.place || `${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}`) : '<span class="noloc">還沒設定位置（可以之後再補）</span>'}</p>
+        <div class="row">
+          <button type="button" class="primary" data-act="save" ${loading ? 'disabled' : ''}>${d.isNew ? '加入清單' : '儲存修改'}</button>
+          <button type="button" data-act="cancel">取消</button>
+        </div>
+      </div>`;
+    card._draft = d;
+    const q = card.querySelector('[data-k=q]');
+    q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); geocode(card); } });
+  }
+
+  $('#drafts').addEventListener('input', e => {
+    const card = e.target.closest('.draft'); if (!card) return;
+    const k = e.target.dataset.k;
+    if (k === 'name' || k === 'desc') card._draft[k] = e.target.value;
+  });
+
+  $('#drafts').addEventListener('click', e => {
+    const card = e.target.closest('.draft'); if (!card) return;
+    const d = card._draft;
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.type) { d.type = t.dataset.type; card.querySelectorAll('[data-type]').forEach(b => b.setAttribute('aria-pressed', b.dataset.type === d.type)); return; }
+    const act = t.dataset.act;
+    if (act === 'geo') geocode(card);
+    else if (act === 'pick') startPicking(d, card);
+    else if (act === 'pickres') { setLocation(d, +t.dataset.lat, +t.dataset.lng, t.dataset.name); }
+    else if (act === 'cancel') { if (pickTarget === d) stopPicking(); card.remove(); }
+    else if (act === 'save') {
+      d.name = d.name.trim() || '未命名';
+      const rec = { id: d.id, url: d.url, kind: d.kind, name: d.name, desc: d.desc, image: d.image, type: d.type, lat: d.lat, lng: d.lng, place: d.place, created: d.created || Date.now() };
+      const i = items.findIndex(x => x.id === d.id);
+      if (i >= 0) items[i] = rec; else items.unshift(rec);
+      save();
+      if (pickTarget === d) stopPicking();
+      card.remove();
+      activeId = rec.id;
+      render();
+      if (rec.lat != null) focusItem(rec);
+    }
+  });
+
+  function setLocation(d, lat, lng, place) {
+    d.lat = lat; d.lng = lng; d.place = place || '';
+    const card = document.getElementById('d-' + d.id);
+    if (card) {
+      card.querySelector('.loc-ok').textContent = '📍 ' + (d.place || `${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+      card.querySelector('.results').innerHTML = '';
+    }
+    pickMarker.setLatLng([lat, lng]).addTo(map);
+    map.setView([lat, lng], Math.max(map.getZoom(), 16));
+  }
+
+  function parseCoords(s) {
+    let m = s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || s.match(/[?&]q=(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || s.match(/^\s*(-?\d{1,3}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\s*$/);
+    return m ? [+m[1], +m[2]] : null;
+  }
+
+  async function geocode(card) {
+    const d = card._draft;
+    const q = card.querySelector('[data-k=q]').value.trim();
+    const box = card.querySelector('.results');
+    if (!q) return;
+    const c = parseCoords(q);
+    if (c) { setLocation(d, c[0], c[1], ''); return; }
+    if (/maps\.app\.goo\.gl|goo\.gl\/maps/.test(q)) {
+      box.innerHTML = '<p class="err">Google 地圖短網址讀不到座標。請在 Google 地圖長按位置複製座標，或改用「在地圖上點選」。</p>'; return;
+    }
+    box.innerHTML = '<p class="hint">搜尋中…</p>';
+    try {
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=zh-TW&q=' + encodeURIComponent(q));
+      const res = await r.json();
+      if (!res.length) { box.innerHTML = '<p class="err">找不到這個地點。試試只輸入「路名＋門牌」，或用「在地圖上點選」。</p>'; return; }
+      box.innerHTML = res.map(x => `<button type="button" data-act="pickres" data-lat="${esc(x.lat)}" data-lng="${esc(x.lon)}" data-name="${esc(x.display_name)}">${esc(x.display_name)}</button>`).join('');
+    } catch {
+      box.innerHTML = '<p class="err">搜尋失敗，請檢查網路後再試一次。</p>';
+    }
+  }
+
+  function startPicking(d, card) {
+    stopPicking();
+    pickTarget = d;
+    $('#map').classList.add('picking');
+    card.querySelector('[data-act=pick]').textContent = '請點地圖…';
+    $('#map').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function stopPicking() {
+    if (pickTarget) {
+      const card = document.getElementById('d-' + pickTarget.id);
+      if (card) card.querySelector('[data-act=pick]').textContent = '在地圖上點選';
+    }
+    pickTarget = null;
+    $('#map').classList.remove('picking');
+  }
+
+  /* ---------- 列表 + 地圖標記 ---------- */
+  function visible() {
+    const q = query.toLowerCase();
+    return items.filter(x => (filter === 'all' || x.type === filter) && (!q || (x.name + ' ' + x.desc + ' ' + x.place).toLowerCase().includes(q)));
+  }
+
+  function render() {
+    const list = $('#list');
+    const vis = visible();
+    if (!items.length) {
+      list.innerHTML = '<li class="empty" style="display:block;cursor:default">還沒有店家。<br>在最上面貼上 Threads 或 IG 網址，按「新增」開始。</li>';
+    } else if (!vis.length) {
+      list.innerHTML = '<li class="empty" style="display:block;cursor:default">沒有符合的店家。</li>';
+    } else {
+      list.innerHTML = vis.map(x => `
+        <li data-id="${esc(x.id)}" class="${x.id === activeId ? 'active' : ''}">
+          ${x.image && x.kind !== 'ig' ? `<img class="mini" src="${esc(x.image)}" alt="" onerror="this.style.visibility='hidden'">` : `<div class="mini">${x.kind === 'ig' ? 'IG' : '—'}</div>`}
+          <div style="min-width:0">
+            <div class="name">${esc(x.name)}</div>
+            ${x.desc ? `<div class="desc">${esc(x.desc)}</div>` : ''}
+            <div class="meta">
+              <span class="tag ${x.type}">${x.type === 'food' ? '餐廳' : '咖啡廳'}</span>
+              ${x.lat == null ? '<span class="noloc">未設定位置</span>' : ''}
+              <a href="${esc(safeUrl(x.url))}" target="_blank" rel="noopener" onclick="event.stopPropagation()">原文</a>
+              <span style="margin-left:auto;display:flex;gap:4px">
+                <button class="small" data-act="edit">編輯</button>
+                <button class="small danger" data-act="del">刪除</button>
+              </span>
+            </div>
+          </div>
+        </li>`).join('');
+    }
+
+    layer.clearLayers(); markers.clear();
+    vis.filter(x => x.lat != null).forEach(x => {
+      const m = L.marker([x.lat, x.lng], { icon: pinIcon(x.type) }).addTo(layer);
+      m.bindPopup(() => {
+        const div = document.createElement('div');
+        div.innerHTML = `<div class="pop-name">${esc(x.name)}</div>
+          ${x.desc ? `<div style="font-size:.85rem;max-height:120px;overflow:auto">${esc(x.desc)}</div>` : ''}
+          <div style="margin-top:6px;display:flex;gap:10px;flex-wrap:wrap">
+            <a href="${esc(safeUrl(x.url))}" target="_blank" rel="noopener">${x.kind === 'ig' ? 'IG 短片' : '原文'}</a>
+            <a href="https://www.google.com/maps/search/?api=1&query=${x.lat},${x.lng}" target="_blank" rel="noopener">Google 地圖導航</a>
+          </div>`;
+        return div;
+      });
+      m.on('click', () => { activeId = x.id; highlight(); });
+      markers.set(x.id, m);
+    });
+  }
+
+  function highlight() {
+    document.querySelectorAll('#list li[data-id]').forEach(li => li.classList.toggle('active', li.dataset.id === activeId));
+    const li = document.querySelector(`#list li[data-id="${CSS.escape(activeId || '')}"]`);
+    if (li) li.scrollIntoView({ block: 'nearest' });
+  }
+
+  function focusItem(x) {
+    const m = markers.get(x.id);
+    if (!m) return;
+    map.setView([x.lat, x.lng], Math.max(map.getZoom(), 16));
+    m.openPopup();
+  }
+
+  $('#list').addEventListener('click', e => {
+    const li = e.target.closest('li[data-id]'); if (!li) return;
+    const x = items.find(i => i.id === li.dataset.id); if (!x) return;
+    const btn = e.target.closest('button');
+    if (btn?.dataset.act === 'del') {
+      if (!btn.classList.contains('armed')) {
+        btn.classList.add('armed'); btn.textContent = '確定刪除？';
+        setTimeout(() => { if (btn.isConnected) { btn.classList.remove('armed'); btn.textContent = '刪除'; } }, 3000);
+        return;
+      }
+      items = items.filter(i => i.id !== x.id); save(); render(); return;
+    }
+    if (btn?.dataset.act === 'edit') {
+      if (document.getElementById('d-' + x.id)) return;
+      renderDraft({ ...x, isNew: false }, false);
+      $('#drafts').scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+    activeId = x.id; highlight();
+    if (x.lat != null) focusItem(x);
+  });
+
+  $('#filters').addEventListener('click', e => {
+    const b = e.target.closest('[data-f]'); if (!b) return;
+    filter = b.dataset.f;
+    document.querySelectorAll('#filters [data-f]').forEach(c => c.setAttribute('aria-pressed', c === b));
+    render();
+  });
+  $('#search').addEventListener('input', e => { query = e.target.value.trim(); render(); });
+
+  /* ---------- 匯出 / 匯入 ---------- */
+  $('#exportBtn').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(items, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = '想吃清單-' + new Date().toISOString().slice(0, 10) + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $('#importBtn').addEventListener('click', () => $('#importFile').click());
+  $('#importFile').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const arr = JSON.parse(await f.text());
+      if (!Array.isArray(arr)) throw 0;
+      const ids = new Set(items.map(i => i.id));
+      arr.forEach(x => { if (x && x.id && !ids.has(x.id)) items.push(x); });
+      save(); render(); fitAll();
+    } catch { $('#addErr').textContent = '匯入失敗：這不是想吃清單的備份檔。'; $('#addErr').hidden = false; }
+    e.target.value = '';
+  });
+
+  function fitAll() {
+    const pts = items.filter(x => x.lat != null).map(x => [x.lat, x.lng]);
+    if (pts.length === 1) map.setView(pts[0], 15);
+    else if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
+  }
+
+  render();
+  fitAll();
+})();
+</script>
+</body>
+</html>
