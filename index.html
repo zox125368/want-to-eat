@@ -169,7 +169,7 @@ footer .hint { margin-right: auto; }
   </section>
 
   <footer>
-    <p class="hint">資料存在這台裝置的瀏覽器裡。換手機或電腦時，用「匯出」再「匯入」。</p>
+    <p class="hint">清單存在雲端，拿到網址的人看到的都是同一份，也都能新增、編輯和刪除。偶爾按「匯出備份」存一份比較安心。</p>
     <button class="small" id="exportBtn" type="button">匯出備份</button>
     <button class="small" id="importBtn" type="button">匯入備份</button>
     <input id="importFile" type="file" accept="application/json" hidden>
@@ -177,23 +177,44 @@ footer .hint { margin-right: auto; }
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 (() => {
-  const KEY = 'want-to-eat-v1';
+  const OLD_KEY = 'want-to-eat-v1';
   const $ = (s, el = document) => el.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const safeUrl = u => /^https:\/\//i.test(u || '') ? u : '';
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
-  let items = load();
+  /* ---------- 雲端資料庫（Firebase Firestore） ---------- */
+  firebase.initializeApp({
+    apiKey: 'AIzaSyAXz0Pb1WG8ywZYWuXcrkuxBQmP3d-gd9g',
+    authDomain: 'want-to-eat-5af00.firebaseapp.com',
+    projectId: 'want-to-eat-5af00',
+    storageBucket: 'want-to-eat-5af00.firebasestorage.app',
+    messagingSenderId: '666256821121',
+    appId: '1:666256821121:web:8758db0fc340190c487680'
+  });
+  const places = firebase.firestore().collection('places');
+
+  let items = [];
+  let loaded = false, loadError = false;
   let filter = 'all', query = '', activeId = null;
   let pickTarget = null; // 正在從地圖選點的 draft 物件
 
-  function load() {
-    try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; }
+  function showStatus(msg) {
+    const el = $('#addErr');
+    el.textContent = msg; el.hidden = !msg;
   }
-  function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch {}
+
+  async function saveItem(rec) {
+    try { await places.doc(rec.id).set(rec); }
+    catch { showStatus('儲存失敗，請檢查網路後再試一次。'); }
+  }
+  async function removeItem(id) {
+    try { await places.doc(id).delete(); }
+    catch { showStatus('刪除失敗，請檢查網路後再試一次。'); }
   }
 
   /* ---------- 地圖 ---------- */
@@ -235,14 +256,17 @@ footer .hint { margin-right: auto; }
     return { title: d.title || '', description: d.description || '', image: d.image?.url || '' };
   }
 
-  // 圖片網址常會過期，盡量轉成內嵌圖片保存
+  // 圖片網址常會過期，縮小成 320px 的內嵌圖片保存（約 20–40KB）
   async function toDataUrl(src) {
     try {
       const r = await fetch(src);
       if (!r.ok) return src;
-      const b = await r.blob();
-      if (b.size > 400000) return src;
-      return await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
+      const bmp = await createImageBitmap(await r.blob());
+      const s = Math.min(1, 320 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.8);
     } catch { return src; }
   }
 
@@ -339,10 +363,10 @@ footer .hint { margin-right: auto; }
     else if (act === 'cancel') { if (pickTarget === d) stopPicking(); card.remove(); }
     else if (act === 'save') {
       d.name = d.name.trim() || '未命名';
-      const rec = { id: d.id, url: d.url, kind: d.kind, name: d.name, desc: d.desc, image: d.image, type: d.type, lat: d.lat, lng: d.lng, place: d.place, created: d.created || Date.now() };
+      const rec = cleanRec({ ...d, created: d.created || Date.now() });
       const i = items.findIndex(x => x.id === d.id);
       if (i >= 0) items[i] = rec; else items.unshift(rec);
-      save();
+      saveItem(rec);
       if (pickTarget === d) stopPicking();
       card.remove();
       activeId = rec.id;
@@ -451,7 +475,11 @@ footer .hint { margin-right: auto; }
   function render() {
     const list = $('#list');
     const vis = visible();
-    if (!items.length) {
+    if (!loaded) {
+      list.innerHTML = loadError
+        ? '<li class="empty" style="display:block;cursor:default">讀不到清單，請檢查網路後重新整理頁面。</li>'
+        : '<li class="empty" style="display:block;cursor:default">正在載入清單…</li>';
+    } else if (!items.length) {
       list.innerHTML = '<li class="empty" style="display:block;cursor:default">還沒有店家。<br>在最上面貼上 Threads 或 IG 網址，按「新增」開始。</li>';
     } else if (!vis.length) {
       list.innerHTML = '<li class="empty" style="display:block;cursor:default">沒有符合的店家。</li>';
@@ -516,7 +544,7 @@ footer .hint { margin-right: auto; }
         setTimeout(() => { if (btn.isConnected) { btn.classList.remove('armed'); btn.textContent = '刪除'; } }, 3000);
         return;
       }
-      items = items.filter(i => i.id !== x.id); save(); render(); return;
+      items = items.filter(i => i.id !== x.id); render(); removeItem(x.id); return;
     }
     if (btn?.dataset.act === 'edit') {
       if (document.getElementById('d-' + x.id)) return;
@@ -551,12 +579,37 @@ footer .hint { margin-right: auto; }
     try {
       const arr = JSON.parse(await f.text());
       if (!Array.isArray(arr)) throw 0;
-      const ids = new Set(items.map(i => i.id));
-      arr.forEach(x => { if (x && x.id && !ids.has(x.id)) items.push(x); });
-      save(); render(); fitAll();
-    } catch { $('#addErr').textContent = '匯入失敗：這不是想吃清單的備份檔。'; $('#addErr').hidden = false; }
+      const n = await uploadMany(arr);
+      showStatus(n ? '' : '備份裡的店家都已經在清單上了。');
+      fitAll();
+    } catch { showStatus('匯入失敗：這不是想吃清單的備份檔。'); }
     e.target.value = '';
   });
+
+  // 只留需要的欄位，避免把奇怪的資料寫進資料庫
+  function cleanRec(x) {
+    const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+    const str = v => typeof v === 'string' ? v : '';
+    const lat = num(x.lat), lng = num(x.lng);
+    return {
+      id: str(x.id) || uid(), url: str(x.url), kind: ['threads', 'ig', 'other'].includes(x.kind) ? x.kind : 'other',
+      name: (str(x.name).trim() || '未命名').slice(0, 200), desc: str(x.desc).slice(0, 3000), image: str(x.image),
+      type: x.type === 'food' ? 'food' : 'cafe', lat: lat != null && lng != null ? lat : null, lng: lat != null && lng != null ? lng : null,
+      place: str(x.place), created: num(x.created) || Date.now()
+    };
+  }
+
+  // 上傳清單裡還沒有的店家，回傳上傳數量
+  async function uploadMany(arr) {
+    const ids = new Set(items.map(i => i.id));
+    const recs = arr.filter(x => x && x.id && !ids.has(x.id)).map(cleanRec);
+    for (let i = 0; i < recs.length; i += 400) {
+      const batch = firebase.firestore().batch();
+      recs.slice(i, i + 400).forEach(r => batch.set(places.doc(r.id), r));
+      await batch.commit();
+    }
+    return recs.length;
+  }
 
   function fitAll() {
     const pts = items.filter(x => x.lat != null).map(x => [x.lat, x.lng]);
@@ -564,8 +617,42 @@ footer .hint { margin-right: auto; }
     else if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
   }
 
+  // 舊版存在這台裝置的資料：提供一鍵上傳到共用清單
+  function offerOldData() {
+    let old = [];
+    try { old = JSON.parse(localStorage.getItem(OLD_KEY)) || []; } catch {}
+    if (!Array.isArray(old) || !old.length) return;
+    const ids = new Set(items.map(i => i.id));
+    const pending = old.filter(x => x && x.id && !ids.has(x.id));
+    const clear = () => { try { localStorage.removeItem(OLD_KEY); } catch {} };
+    if (!pending.length) { clear(); return; }
+    const bar = document.createElement('div');
+    bar.className = 'gbox';
+    bar.innerHTML = `<p class="hint" style="margin:0">這台裝置上有 ${pending.length} 家舊版存下的店家，還沒在共用清單裡。</p>
+      <div class="row"><button type="button" class="primary small" data-a="up">上傳到共用清單</button><button type="button" class="small" data-a="skip">不用了</button></div>`;
+    bar.addEventListener('click', async e => {
+      const a = e.target.closest('button')?.dataset.a; if (!a) return;
+      if (a === 'up') {
+        e.target.disabled = true; e.target.textContent = '上傳中…';
+        try { await uploadMany(pending); clear(); bar.remove(); }
+        catch { e.target.disabled = false; e.target.textContent = '上傳失敗，再試一次'; }
+      } else { clear(); bar.remove(); }
+    });
+    $('header').appendChild(bar);
+  }
+
+  // 即時同步：任何人新增、編輯、刪除，所有開著的頁面都會更新
   render();
-  fitAll();
+  places.orderBy('created', 'desc').onSnapshot(snap => {
+    const first = !loaded;
+    items = snap.docs.map(d => d.data());
+    loaded = true; loadError = false;
+    render();
+    if (first) { fitAll(); offerOldData(); }
+  }, () => {
+    loadError = true;
+    render();
+  });
 })();
 </script>
 </body>
